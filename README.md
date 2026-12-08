@@ -65,3 +65,64 @@ The script also prints progress to the console, including the current step. The 
 - Only duplicate files are included in the CSV output.
 - If no duplicates are found, the CSV file is created as an empty file.
 - The script is intended for macOS and uses the macOS `stat` command format.
+
+## Wallpaper mosaics
+
+Use Python 3.9 or later and install the wallpaper dependency.
+
+```bash
+python3 -m pip install -r requirements-wallpaper.txt
+```
+
+Point the tool at any folder of images. Preview the modification-time groups
+before building, or run `build` directly to group and render in one step.
+
+```bash
+python3 bin/wallpaper-mosaic.py scan "$HOME/Pictures/Phone Wallpapers" \
+  --output-dir "$HOME/Pictures/Wallpaper Preview" --group-gap 15
+
+python3 bin/wallpaper-mosaic.py build "$HOME/Pictures/Phone Wallpapers" \
+  --manifest "$HOME/Pictures/Wallpaper Preview/wallpaper-groups.json" \
+  --output-dir "$HOME/Pictures/Desktop Wallpapers" \
+  --columns 7 --rows 2 --size 3840x2160
+```
+
+- By default, the tool scans top-level images, corrects EXIF rotation, keeps
+  the earliest copy of byte-identical files, and splits groups when
+  consecutive images are more than 15 seconds apart. Only portraits are
+  included in the preview and rendering by default.
+- Use `--recursive` for subfolders and `--include-landscape` to include wider
+  or square images. Edit or reorder the manifest's lists to override automatic
+  grouping. Paths in the manifest are relative to the input folder.
+- Each batch uses up to `columns × rows` images in chronological order by
+  default. Extra images go into additional wallpapers. A partial batch adapts
+  its grid to use the remaining images. Multi-panel layouts skip and report
+  groups with just one image. When a group has one leftover image, the tool
+  moves a panel from the preceding batch, or shares that panel between
+  batches for a two-panel layout.
+- The tool normalizes images to the group's median aspect ratio, then centers
+  the mosaic on the desktop canvas. Overhang is cropped at the outside edges.
+  When full bleed would hide too much of a border image, the tool uses padding.
+- Results are JPEGs. Use a fresh output folder to rerun the same layout, or
+  choose a different grid. Existing output files are protected from overwrites.
+
+For a 16:9 desktop, try 3×1, 6×2, 7×2, or 10×3.
+
+### Sideways source images
+
+If the picture itself is sideways, add a `rotations` map alongside `groups`
+in the scan manifest. Each key is the same relative path used in `groups`.
+Angles are clockwise and applied after EXIF orientation.
+
+```json
+{
+  "version": 1,
+  "groups": [["first-sideways.jpg", "second-sideways.jpg"]],
+  "rotations": {"first-sideways.jpg": 270, "second-sideways.jpg": 270}
+}
+```
+
+Build with the edited manifest. Consecutive landscape images use a separate
+grid with one column and three rows by default. Set `--landscape-columns`
+and `--landscape-rows` to change it. Landscape panels fit inside the canvas
+without cropping, with padding wherever the stack leaves space.
