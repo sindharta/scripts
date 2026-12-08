@@ -1,0 +1,323 @@
+#!/usr/bin/env python3
+"""Group portrait downloads and render desktop wallpapers."""
+
+import argparse
+import hashlib
+import json
+import math
+import statistics
+import sys
+from dataclasses import dataclass, replace
+from itertools import groupby
+from pathlib import Path
+
+from PIL import Image, ImageDraw, ImageOps, UnidentifiedImageError
+
+
+@dataclass(frozen=True)
+class Source:
+    path: Path
+    mtime: float
+    ratio: float
+    rotation: int = 0
+
+
+def read_source(path):
+    with Image.open(path) as image:
+        width, height = image.size
+        if image.getexif().get(274) in (5, 6, 7, 8):
+            width, height = height, width
+    return Source(path, path.stat().st_mtime, width / height)
+
+
+def group_sources(root, output, recursive, include_landscape, gap):
+    paths = root.rglob("*") if recursive else root.iterdir()
+    sources = []
+    for path in paths:
+        if path.is_symlink() or not path.is_file() or path.is_relative_to(output):
+            continue
+        try:
+            source = read_source(path)
+        except UnidentifiedImageError:
+            continue
+        except (OSError, ValueError, SyntaxError, Image.DecompressionBombError) as error:
+            print(f"Skipping {path}: {error}", file=sys.stderr)
+            continue
+        sources.append(source)
+
+    groups = []
+    seen = set()
+    previous = None
+    for source in sorted(sources, key=lambda item: (item.mtime, item.path)):
+        # Even an excluded image marks activity in the original download burst.
+        if previous is None or source.mtime - previous > gap:
+            groups.append([])
+        previous = source.mtime
+        hasher = hashlib.sha256()
+        with source.path.open("rb") as stream:
+            for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+                hasher.update(chunk)
+        digest = hasher.digest()
+        if digest in seen:
+            continue
+        seen.add(digest)
+        groups[-1].append(source)
+    if include_landscape:
+        return [group for group in groups if group]
+    portraits = [[source for source in group if source.ratio < 1] for group in groups]
+    return [group for group in portraits if group]
+
+
+def load_manifest(manifest, root):
+    document = json.loads(manifest.read_text(encoding="utf-8"))
+    if not isinstance(document, dict) or document.get("version") != 1:
+        raise ValueError("expected a version 1 wallpaper manifest")
+    entries = document.get("groups")
+    if not isinstance(entries, list):
+        raise ValueError("manifest 'groups' must be a list")
+    rotations = document.get("rotations", {})
+    if not isinstance(rotations, dict) or any(
+        type(angle) is not int or angle not in (0, 90, 180, 270)
+        for angle in rotations.values()
+    ):
+        raise ValueError("manifest 'rotations' must map image paths to 0, 90, 180, or 270")
+    used_rotations = set()
+    groups = []
+    for entry in entries:
+        if not isinstance(entry, list) or not entry:
+            raise ValueError("each manifest group must be a nonempty list of image paths")
+        group = []
+        for name in entry:
+            if not isinstance(name, str) or Path(name).is_absolute():
+                raise ValueError("manifest paths must be relative to the input folder")
+            path = (root / name).resolve()
+            if not path.is_relative_to(root):
+                raise ValueError(f"manifest path leaves the input folder: {name}")
+            source = read_source(path)
+            if name in rotations:
+                angle = rotations[name]
+                ratio = 1 / source.ratio if angle in (90, 270) else source.ratio
+                source = replace(source, ratio=ratio, rotation=angle)
+                used_rotations.add(name)
+            group.append(source)
+        groups.append(group)
+    if unused := rotations.keys() - used_rotations:
+        raise ValueError(f"rotation paths missing from manifest groups: {', '.join(sorted(unused))}")
+    return groups
+
+
+def save_jpeg(image, path, quality):
+    with path.open("xb") as stream:
+        try:
+            image.save(stream, format="JPEG", quality=quality, subsampling=0)
+        except Exception:
+            stream.close()
+            path.unlink()
+            raise
+
+
+def contact_sheets(groups, output):
+    columns, cell_width, cell_height = 8, 156, 190
+    rows = [
+        (number, len(group), start, group[start:start + columns])
+        for number, group in enumerate(groups, 1)
+        for start in range(0, len(group), columns)
+    ]
+    for offset in range(0, len(rows), 12):
+        page = rows[offset:offset + 12]
+        height = sum(cell_height + (28 if index == 0 or start == 0 else 0)
+                     for index, (_, _, start, _) in enumerate(page))
+        sheet = Image.new("RGB", (columns * cell_width, height), "#222222")
+        draw = ImageDraw.Draw(sheet)
+        top = 0
+        for index, (number, count, start, sources) in enumerate(page):
+            if index == 0 or start == 0:
+                label = f"Group {number:03d} | {count} images"
+                if start:
+                    label += " (continued)"
+                draw.text((8, top + 7), label, fill="white")
+                top += 28
+            for column, source in enumerate(sources):
+                with Image.open(source.path) as original:
+                    thumb = ImageOps.exif_transpose(original)
+                    thumb.thumbnail((cell_width - 12, cell_height - 22), Image.Resampling.LANCZOS)
+                    left = column * cell_width + (cell_width - thumb.width) // 2
+                    sheet.paste(thumb.convert("RGB"), (left, top))
+                draw.text((column * cell_width + 6, top + cell_height - 18),
+                          f"{start + column + 1}. {source.path.stem[:22]}", fill="white")
+            top += cell_height
+        save_jpeg(sheet, output / f"contact-sheet-{offset // 12 + 1:02d}.jpg", 88)
+
+
+def layout_for(count, columns, rows, tile_ratio, target_ratio):
+    # For a partial batch, pick a filled rectangle closest to the target shape.
+    return min(
+        ((cols, count // cols) for cols in range(1, min(count, columns) + 1)
+         if count % cols == 0 and count // cols <= rows),
+        key=lambda grid: abs(math.log(grid[0] * tile_ratio / grid[1] / target_ratio)),
+        default=None,
+    )
+
+
+def distribute(count, columns, rows, tile_ratio, target_ratio):
+    grid = layout_for(count, columns, rows, tile_ratio, target_ratio)
+    if grid is not None:
+        return [grid[0]] * grid[1]
+    # A prime count can require rows of different lengths (e.g. 7 + 6).
+    row_count = min(
+        range(math.ceil(count / columns), min(rows, count) + 1),
+        key=lambda n: abs(math.log((count / n) * tile_ratio / n / target_ratio)),
+    )
+    width, extra = divmod(count, row_count)
+    return [width + (index < extra) for index in range(row_count)]
+
+
+def render(sources, row_lengths, size, tile_ratio, background, contain=False):
+    width, height = size
+    columns, rows = max(row_lengths), len(row_lengths)
+    # Prefer full bleed. Cap crop to 45% of an outside tile per edge so
+    # every image stays visible even for unusually shaped layouts.
+    cover = max(width / (columns * tile_ratio), height / rows)
+    cap = min(width / ((columns - 0.9) * tile_ratio), height / (rows - 0.9))
+    if contain:
+        scale = min(width / (columns * tile_ratio), height / rows)
+        tile_height = max(1, math.floor(scale))
+        tile_width = max(1, math.floor(scale * tile_ratio))
+    else:
+        scale = min(cover, cap)
+        tile_height = max(1, math.ceil(scale))
+        tile_width = max(1, math.ceil(scale * tile_ratio))
+    canvas = Image.new("RGB", size, background)
+    top = (height - rows * tile_height) // 2
+    start = 0
+    for row_length in row_lengths:
+        left = (width - row_length * tile_width) // 2
+        for source in sources[start:start + row_length]:
+            with Image.open(source.path) as original:
+                image = ImageOps.exif_transpose(original).convert("RGB")
+                if source.rotation:
+                    image = image.rotate(-source.rotation, expand=True)
+                if contain:
+                    tile = ImageOps.contain(image, (tile_width, tile_height), Image.Resampling.LANCZOS)
+                else:
+                    tile = ImageOps.fit(image, (tile_width, tile_height), Image.Resampling.LANCZOS)
+                canvas.paste(tile, (left + (tile_width - tile.width) // 2,
+                                    top + (tile_height - tile.height) // 2))
+            left += tile_width
+        start += row_length
+        top += tile_height
+    return canvas
+
+
+def mosaic_batches(group, capacity):
+    batches = [group[start:start + capacity] for start in range(0, len(group), capacity)]
+    if capacity > 1 and len(batches) > 1 and len(batches[-1]) == 1:
+        # A two-panel grid has no spare slot to redistribute, so reuse its
+        # last image. Larger grids can move a panel without any repetition.
+        shared = batches[-2][-1] if capacity == 2 else batches[-2].pop()
+        batches[-1].insert(0, shared)
+    return batches
+
+
+def build(groups, args):
+    width, height = args.size
+    planned = []
+    for number, group in enumerate(groups, 1):
+        part = 0
+        for landscape, same_orientation in groupby(group, key=lambda source: source.ratio > 1):
+            series = list(same_orientation)
+            columns, rows = ((args.landscape_columns, args.landscape_rows)
+                             if landscape else (args.columns, args.rows))
+            capacity = columns * rows
+            if capacity > 1 and len(series) == 1:
+                print(f"Skipping single image in group {number:03d}: {series[0].path.name}",
+                      file=sys.stderr)
+                continue
+            tile_ratio = statistics.median(source.ratio for source in series)
+            for batch in mosaic_batches(series, capacity):
+                part += 1
+                row_lengths = distribute(len(batch), columns, rows, tile_ratio, width / height)
+                name = f"wallpaper-{number:03d}-{part:02d}-{columns}x{rows}.jpg"
+                planned.append((args.output_dir / name, batch, row_lengths, tile_ratio, landscape))
+    for path, *_ in planned:
+        if path.exists():
+            raise FileExistsError(f"output already exists: {path}")
+    for path, batch, row_lengths, tile_ratio, landscape in planned:
+        wallpaper = render(batch, row_lengths, args.size, tile_ratio, args.background, landscape)
+        save_jpeg(wallpaper, path, args.quality)
+    return len(planned)
+
+
+def positive_int(value):
+    number = int(value)
+    if number < 1:
+        raise argparse.ArgumentTypeError("must be a positive integer")
+    return number
+
+
+def parse_size(value):
+    try:
+        width, height = value.lower().split("x")
+        return positive_int(width), positive_int(height)
+    except (ValueError, argparse.ArgumentTypeError) as error:
+        raise argparse.ArgumentTypeError("expected WIDTHxHEIGHT, e.g. 3840x2160") from error
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    commands = parser.add_subparsers(dest="command", required=True)
+    for command in ("scan", "build"):
+        subparser = commands.add_parser(command)
+        subparser.add_argument("input_dir", type=Path)
+        subparser.add_argument("--output-dir", type=Path, required=True)
+        subparser.add_argument("--group-gap", type=float, default=15, help="maximum gap in seconds")
+        subparser.add_argument("--recursive", action="store_true")
+        subparser.add_argument("--include-landscape", action="store_true", help="include non-portrait images")
+        if command == "build":
+            subparser.add_argument("--manifest", type=Path, help="use saved group membership and order")
+            subparser.add_argument("--columns", type=positive_int, default=3)
+            subparser.add_argument("--rows", type=positive_int, default=1)
+            subparser.add_argument("--landscape-columns", type=positive_int, default=1)
+            subparser.add_argument("--landscape-rows", type=positive_int, default=3)
+            subparser.add_argument("--size", type=parse_size, default="3840x2160")
+            subparser.add_argument("--background", default="#171717")
+            subparser.add_argument("--quality", type=int, default=94)
+    args = parser.parse_args()
+    root = args.input_dir.resolve()
+    args.output_dir = args.output_dir.resolve()
+    if not root.is_dir():
+        parser.error(f"input is not a directory: {root}")
+    if root.is_relative_to(args.output_dir):
+        parser.error("output directory must not be the input directory or its ancestor")
+    if not math.isfinite(args.group_gap) or args.group_gap < 0:
+        parser.error("--group-gap must be finite and nonnegative")
+    try:
+        if args.command == "build" and args.manifest:
+            groups = load_manifest(args.manifest, root)
+        else:
+            groups = group_sources(root, args.output_dir, args.recursive,
+                                   args.include_landscape, args.group_gap)
+        if not groups:
+            parser.error("no matching images found")
+        args.output_dir.mkdir(parents=True, exist_ok=True)
+        if args.command == "scan":
+            manifest = args.output_dir / "wallpaper-groups.json"
+            if manifest.exists():
+                raise FileExistsError(f"output already exists: {manifest}")
+            contact_sheets(groups, args.output_dir)
+            entries = [[source.path.relative_to(root).as_posix() for source in group]
+                       for group in groups]
+            with manifest.open("x", encoding="utf-8") as stream:
+                json.dump({"version": 1, "groups": entries}, stream, ensure_ascii=False, indent=2)
+                stream.write("\n")
+            print(f"{sum(map(len, groups))} unique images in {len(groups)} groups → {args.output_dir}")
+        else:
+            if not 1 <= args.quality <= 100:
+                parser.error("--quality must be between 1 and 100")
+            print(f"{build(groups, args)} wallpapers → {args.output_dir}")
+    except (OSError, ValueError, SyntaxError, Image.DecompressionBombError) as error:
+        parser.exit(1, f"{parser.prog}: {error}\n")
+
+
+if __name__ == "__main__":
+    main()
