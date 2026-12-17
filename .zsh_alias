@@ -25,15 +25,15 @@ alias grprune='git remote prune origin'
 # Needs the GitHub CLI (gh), logged in once per host:
 #   gh auth login --hostname github.com
 gpr() {
-  git push -u origin HEAD || return 1
-  local url
-  if [ -n "$1" ]; then
-    url=$(gh pr create --title "$1" --body "") || return 1
-  else
-    url=$(gh pr create --fill-first) || return 1
-  fi
-  echo "$url"
-  gh pr view --web
+    git push -u origin HEAD || return 1
+    local url
+    if [ -n "$1" ]; then
+        url=$(gh pr create --title "$1" --body "") || return 1
+    else
+        url=$(gh pr create --fill-first) || return 1
+    fi
+    echo "$url"
+    gh pr view --web
 }
 
 
