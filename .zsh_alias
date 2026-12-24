@@ -37,4 +37,10 @@ gpr() {
 }
 
 
-
+# Switch gh to the GitHub account SSH logs in as (picked by ~/.ssh/config)
+ghsw() {
+    local user
+    user=$(ssh -T git@github.com 2>&1 | sed -n 's/^Hi \([^!]*\)!.*/\1/p')
+    [ -n "$user" ] || { echo "ghsw: couldn't detect GitHub user via SSH" >&2; return 1; }
+    gh auth switch --user "$user"
+}
