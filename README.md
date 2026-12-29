@@ -74,12 +74,12 @@ Use Python 3.9 or later and install the wallpaper dependency.
 python3 -m pip install -r requirements-wallpaper.txt
 ```
 
-Point the tool at any folder of images. Preview the modification-time groups
+Point the tool at any folder of images. Preview the folder groups
 before building, or run `build` directly to group and render in one step.
 
 ```bash
 python3 bin/wallpaper-mosaic.py scan "$HOME/Pictures/Phone Wallpapers" \
-  --output-dir "$HOME/Pictures/Wallpaper Preview" --group-gap 15
+  --output-dir "$HOME/Pictures/Wallpaper Preview"
 
 python3 bin/wallpaper-mosaic.py build "$HOME/Pictures/Phone Wallpapers" \
   --manifest "$HOME/Pictures/Wallpaper Preview/wallpaper-groups.json" \
@@ -87,17 +87,16 @@ python3 bin/wallpaper-mosaic.py build "$HOME/Pictures/Phone Wallpapers" \
   --columns 7 --rows 2 --size 3840x2160
 ```
 
-- By default, the tool scans top-level images, corrects EXIF rotation, keeps
-  the earliest copy of byte-identical files, and splits groups when
-  consecutive images are more than 15 seconds apart. Only portraits are
-  included in the preview and rendering by default.
-- Use `--recursive` for subfolders. Each folder, including the input folder
-  itself, groups and deduplicates its own images. Use `--include-landscape`
-  to include wider or square images.
+- The tool corrects EXIF rotation and includes portraits by default. Use
+  `--include-landscape` to include wider or square images.
+- Each folder's direct images form one group. Use `--recursive` to process
+  subfolders as their own groups. Move images into separate subfolders to split
+  a set. Within each folder, byte-identical files are deduplicated in natural
+  filename order, so `2.jpg` comes before `10.jpg`.
 - Edit or reorder the manifest's lists to override automatic grouping within a
   folder. Paths are relative to the input folder and each list must contain
   images from a single folder.
-- Each batch uses up to `columns × rows` images in chronological order by
+- Each batch uses up to `columns × rows` images in natural filename order by
   default. Extra images go into additional wallpapers. A partial batch adapts
   its grid to use the remaining images. Multi-panel layouts skip and report
   groups with just one image. When a group has one leftover image, the tool

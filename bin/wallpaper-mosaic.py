@@ -5,6 +5,7 @@ import argparse
 import hashlib
 import json
 import math
+import re
 import statistics
 import sys
 from contextlib import contextmanager
@@ -19,7 +20,6 @@ from PIL import Image, ImageDraw, ImageOps, UnidentifiedImageError
 @dataclass(frozen=True)
 class Source:
     path: Path
-    mtime: float
     ratio: float
     rotation: int = 0
 
@@ -29,10 +29,15 @@ def read_source(path):
         width, height = image.size
         if image.getexif().get(274) in (5, 6, 7, 8):
             width, height = height, width
-    return Source(path, path.stat().st_mtime, width / height)
+    return Source(path, width / height)
 
 
-def group_sources(root, output, recursive, include_landscape, gap):
+def filename_order(path):
+    parts = re.split(r"([0-9]+)", path.name.casefold())
+    return tuple(int(part) if index % 2 else part for index, part in enumerate(parts)), path.name
+
+
+def group_sources(root, output, recursive, include_landscape):
     paths = root.rglob("*") if recursive else root.iterdir()
     sources = []
     for path in paths:
@@ -45,18 +50,15 @@ def group_sources(root, output, recursive, include_landscape, gap):
         except (OSError, ValueError, SyntaxError, Image.DecompressionBombError) as error:
             print(f"Skipping {path}: {error}", file=sys.stderr)
             continue
-        sources.append(source)
+        if include_landscape or source.ratio < 1:
+            sources.append(source)
 
     groups = []
-    ordered = sorted(sources, key=lambda item: (item.path.parent, item.mtime, item.path))
+    ordered = sorted(sources, key=lambda item: (item.path.parent, filename_order(item.path)))
     for _, folder_sources in groupby(ordered, key=lambda item: item.path.parent):
         seen = set()
-        previous = None
+        group = []
         for source in folder_sources:
-            # Excluded images still mark activity within this folder's burst.
-            if previous is None or source.mtime - previous > gap:
-                groups.append([])
-            previous = source.mtime
             hasher = hashlib.sha256()
             with source.path.open("rb") as stream:
                 for chunk in iter(lambda: stream.read(1024 * 1024), b""):
@@ -65,10 +67,9 @@ def group_sources(root, output, recursive, include_landscape, gap):
             if digest in seen:
                 continue
             seen.add(digest)
-            if include_landscape or source.ratio < 1:
-                groups[-1].append(source)
-    return sorted((group for group in groups if group),
-                  key=lambda group: (group[0].mtime, group[0].path))
+            group.append(source)
+        groups.append(group)
+    return groups
 
 
 def load_manifest(manifest, root):
@@ -306,7 +307,6 @@ def main():
         subparser.add_argument("--output-dir", type=Path, required=True)
         subparser.add_argument("--overwrite", action="store_true",
                                help="replace existing files with matching output names")
-        subparser.add_argument("--group-gap", type=float, default=15, help="maximum gap in seconds")
         subparser.add_argument("--recursive", action="store_true")
         subparser.add_argument("--include-landscape", action="store_true", help="include non-portrait images")
         if command == "build":
@@ -325,14 +325,11 @@ def main():
         parser.error(f"input is not a directory: {root}")
     if root.is_relative_to(args.output_dir):
         parser.error("output directory must not be the input directory or its ancestor")
-    if not math.isfinite(args.group_gap) or args.group_gap < 0:
-        parser.error("--group-gap must be finite and nonnegative")
     try:
         if args.command == "build" and args.manifest:
             groups = load_manifest(args.manifest, root)
         else:
-            groups = group_sources(root, args.output_dir, args.recursive,
-                                   args.include_landscape, args.group_gap)
+            groups = group_sources(root, args.output_dir, args.recursive, args.include_landscape)
         if not groups:
             parser.error("no matching images found")
         args.output_dir.mkdir(parents=True, exist_ok=True)
