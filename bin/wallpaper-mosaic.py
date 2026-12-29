@@ -7,9 +7,11 @@ import json
 import math
 import statistics
 import sys
+from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from itertools import groupby
 from pathlib import Path
+from tempfile import NamedTemporaryFile
 
 from PIL import Image, ImageDraw, ImageOps, UnidentifiedImageError
 
@@ -46,26 +48,27 @@ def group_sources(root, output, recursive, include_landscape, gap):
         sources.append(source)
 
     groups = []
-    seen = set()
-    previous = None
-    for source in sorted(sources, key=lambda item: (item.mtime, item.path)):
-        # Even an excluded image marks activity in the original download burst.
-        if previous is None or source.mtime - previous > gap:
-            groups.append([])
-        previous = source.mtime
-        hasher = hashlib.sha256()
-        with source.path.open("rb") as stream:
-            for chunk in iter(lambda: stream.read(1024 * 1024), b""):
-                hasher.update(chunk)
-        digest = hasher.digest()
-        if digest in seen:
-            continue
-        seen.add(digest)
-        groups[-1].append(source)
-    if include_landscape:
-        return [group for group in groups if group]
-    portraits = [[source for source in group if source.ratio < 1] for group in groups]
-    return [group for group in portraits if group]
+    ordered = sorted(sources, key=lambda item: (item.path.parent, item.mtime, item.path))
+    for _, folder_sources in groupby(ordered, key=lambda item: item.path.parent):
+        seen = set()
+        previous = None
+        for source in folder_sources:
+            # Excluded images still mark activity within this folder's burst.
+            if previous is None or source.mtime - previous > gap:
+                groups.append([])
+            previous = source.mtime
+            hasher = hashlib.sha256()
+            with source.path.open("rb") as stream:
+                for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+                    hasher.update(chunk)
+            digest = hasher.digest()
+            if digest in seen:
+                continue
+            seen.add(digest)
+            if include_landscape or source.ratio < 1:
+                groups[-1].append(source)
+    return sorted((group for group in groups if group),
+                  key=lambda group: (group[0].mtime, group[0].path))
 
 
 def load_manifest(manifest, root):
@@ -93,6 +96,11 @@ def load_manifest(manifest, root):
             path = (root / name).resolve()
             if not path.is_relative_to(root):
                 raise ValueError(f"manifest path leaves the input folder: {name}")
+            if group and path.parent != group[0].path.parent:
+                raise ValueError(
+                    f"manifest group {len(groups) + 1} mixes folders: {name}. "
+                    "Split the group by folder or run scan again."
+                )
             source = read_source(path)
             if name in rotations:
                 angle = rotations[name]
@@ -106,24 +114,51 @@ def load_manifest(manifest, root):
     return groups
 
 
-def save_jpeg(image, path, quality):
-    with path.open("xb") as stream:
-        try:
-            image.save(stream, format="JPEG", quality=quality, subsampling=0)
-        except Exception:
-            stream.close()
-            path.unlink()
-            raise
+def check_output(path, overwrite):
+    if not overwrite and (path.exists() or path.is_symlink()):
+        raise FileExistsError(f"output already exists: {path} (use --overwrite to replace it)")
 
 
-def contact_sheets(groups, output):
+@contextmanager
+def open_output(path, overwrite, mode, **kwargs):
+    if not overwrite:
+        with path.open(mode.replace("w", "x", 1), **kwargs) as stream:
+            try:
+                yield stream
+            except Exception:
+                stream.close()
+                path.unlink()
+                raise
+        return
+
+    # Complete the write before replacing the existing target.
+    temporary = NamedTemporaryFile(mode, dir=path.parent, delete=False, **kwargs)
+    temporary_path = Path(temporary.name)
+    try:
+        with temporary as stream:
+            yield stream
+        temporary_path.replace(path)
+    finally:
+        temporary_path.unlink(missing_ok=True)
+
+
+def save_jpeg(image, path, quality, overwrite):
+    with open_output(path, overwrite, "wb") as stream:
+        image.save(stream, format="JPEG", quality=quality, subsampling=0)
+
+
+def contact_sheets(groups, output, overwrite):
     columns, cell_width, cell_height = 8, 156, 190
     rows = [
         (number, len(group), start, group[start:start + columns])
         for number, group in enumerate(groups, 1)
         for start in range(0, len(group), columns)
     ]
-    for offset in range(0, len(rows), 12):
+    page_offsets = range(0, len(rows), 12)
+    paths = [output / f"contact-sheet-{offset // 12 + 1:02d}.jpg" for offset in page_offsets]
+    for path in paths:
+        check_output(path, overwrite)
+    for offset, path in zip(page_offsets, paths):
         page = rows[offset:offset + 12]
         height = sum(cell_height + (28 if index == 0 or start == 0 else 0)
                      for index, (_, _, start, _) in enumerate(page))
@@ -146,7 +181,7 @@ def contact_sheets(groups, output):
                 draw.text((column * cell_width + 6, top + cell_height - 18),
                           f"{start + column + 1}. {source.path.stem[:22]}", fill="white")
             top += cell_height
-        save_jpeg(sheet, output / f"contact-sheet-{offset // 12 + 1:02d}.jpg", 88)
+        save_jpeg(sheet, path, 88, overwrite)
 
 
 def layout_for(count, columns, rows, tile_ratio, target_ratio):
@@ -240,11 +275,10 @@ def build(groups, args):
                 name = f"wallpaper-{number:03d}-{part:02d}-{columns}x{rows}.jpg"
                 planned.append((args.output_dir / name, batch, row_lengths, tile_ratio, landscape))
     for path, *_ in planned:
-        if path.exists():
-            raise FileExistsError(f"output already exists: {path}")
+        check_output(path, args.overwrite)
     for path, batch, row_lengths, tile_ratio, landscape in planned:
         wallpaper = render(batch, row_lengths, args.size, tile_ratio, args.background, landscape)
-        save_jpeg(wallpaper, path, args.quality)
+        save_jpeg(wallpaper, path, args.quality, args.overwrite)
     return len(planned)
 
 
@@ -270,6 +304,8 @@ def main():
         subparser = commands.add_parser(command)
         subparser.add_argument("input_dir", type=Path)
         subparser.add_argument("--output-dir", type=Path, required=True)
+        subparser.add_argument("--overwrite", action="store_true",
+                               help="replace existing files with matching output names")
         subparser.add_argument("--group-gap", type=float, default=15, help="maximum gap in seconds")
         subparser.add_argument("--recursive", action="store_true")
         subparser.add_argument("--include-landscape", action="store_true", help="include non-portrait images")
@@ -302,12 +338,11 @@ def main():
         args.output_dir.mkdir(parents=True, exist_ok=True)
         if args.command == "scan":
             manifest = args.output_dir / "wallpaper-groups.json"
-            if manifest.exists():
-                raise FileExistsError(f"output already exists: {manifest}")
-            contact_sheets(groups, args.output_dir)
+            check_output(manifest, args.overwrite)
+            contact_sheets(groups, args.output_dir, args.overwrite)
             entries = [[source.path.relative_to(root).as_posix() for source in group]
                        for group in groups]
-            with manifest.open("x", encoding="utf-8") as stream:
+            with open_output(manifest, args.overwrite, "w", encoding="utf-8") as stream:
                 json.dump({"version": 1, "groups": entries}, stream, ensure_ascii=False, indent=2)
                 stream.write("\n")
             print(f"{sum(map(len, groups))} unique images in {len(groups)} groups → {args.output_dir}")
