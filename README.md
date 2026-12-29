@@ -68,18 +68,20 @@ The script also prints progress to the console, including the current step. The 
 
 ## Wallpaper mosaics
 
-Use Python 3.9 or later and install the wallpaper dependency.
+`scan` previews image groups with contact sheets and an editable manifest.
+`build` renders desktop wallpapers directly from a folder or from that manifest.
+
+### Quick start
+
+Install the dependency with Python 3.9 or later.
 
 ```bash
 python3 -m pip install -r requirements-wallpaper.txt
 ```
 
-Point the tool at any folder of images. Preview the folder groups
-before building, or run `build` directly to group and render in one step.
+This example scans downloaded X post folders and renders 7×2 wallpapers.
 
-Examples:
 ```bash
-
 python3 bin/wallpaper-mosaic.py scan --recursive "$HOME/Downloads/X Wallpapers" \
   --output-dir "$HOME/Downloads/Desktop Wallpapers" --overwrite
 
@@ -87,9 +89,7 @@ python3 bin/wallpaper-mosaic.py build "$HOME/Downloads/X Wallpapers" \
   --manifest "$HOME/Downloads/Desktop Wallpapers/wallpaper-groups.json" \
   --output-dir "$HOME/Downloads/Desktop Wallpapers" --overwrite \
   --columns 7 --rows 2 --size 3840x2160
-
 ```
-
 
 ### Scan arguments
 
@@ -101,6 +101,14 @@ python3 bin/wallpaper-mosaic.py build "$HOME/Downloads/X Wallpapers" \
 | `--recursive` | Flag. Scan subfolders as separate groups | Off |
 | `--include-landscape` | Flag. Include landscape and square images | Off |
 | `-h`, `--help` | Flag. Show scan help and exit | Off |
+
+Each folder's direct images form one group. Move images into separate
+subfolders to split a set and scan with `--recursive`. Within each folder,
+the tool removes byte-identical duplicates and sorts by natural filename
+order, so `2.jpg` comes before `10.jpg`.
+
+`scan --overwrite` replaces the manifest, including manual edits. Files whose
+names aren't generated in the current run stay in the output folder.
 
 ### Build arguments
 
@@ -122,9 +130,18 @@ python3 bin/wallpaper-mosaic.py build "$HOME/Downloads/X Wallpapers" \
 | `--quality` | Integer from `1` to `100` | `94` |
 | `-h`, `--help` | Flag. Show build help and exit | Off |
 
-When `build` uses `--manifest`, the manifest defines which images to include
-and their order. The `--recursive` and `--include-landscape` flags apply only
-when `build` discovers images directly.
+With `--manifest`, edit the group lists to control which images appear and in
+what order. Paths are relative to the input folder, and each group must contain
+images from a single folder. `--recursive` and `--include-landscape` apply only
+when building directly from a folder.
+
+Larger groups produce multiple JPEGs. The final batch adapts to the number of
+remaining images, rebalancing a lone leftover with the previous batch. A
+two-panel grid can share one image between batches. Multi-panel layouts skip
+groups with just one image.
+
+For a 16:9 desktop, try 3×1, 6×2, 7×2, or 10×3. A very wide or tall mosaic can
+still have padding with `--crop` to keep every border panel visible.
 
 ### Sideways source images
 
@@ -140,36 +157,5 @@ Angles are clockwise and applied after EXIF orientation.
 }
 ```
 
-### Details 
-
-Build with the edited manifest. Consecutive landscape images use a separate
-grid with one column and three rows by default. Set `--landscape-columns`
-and `--landscape-rows` to change it. These stacks use the same padding and
-crop options as portrait mosaics.
-
-- The tool corrects EXIF rotation and includes portraits by default. Use
-  `--include-landscape` to include wider or square images.
-- Each folder's direct images form one group. Use `--recursive` to process
-  subfolders as their own groups. Move images into separate subfolders to split
-  a set. Within each folder, byte-identical files are deduplicated in natural
-  filename order, so `2.jpg` comes before `10.jpg`.
-- Edit or reorder the manifest's lists to override automatic grouping within a
-  folder. Paths are relative to the input folder and each list must contain
-  images from a single folder.
-- Each batch uses up to `columns × rows` images in natural filename order by
-  default. Extra images go into additional wallpapers. A partial batch adapts
-  its grid to use the remaining images. Multi-panel layouts skip and report
-  groups with just one image. When a group has one leftover image, the tool
-  moves a panel from the preceding batch, or shares that panel between
-  batches for a two-panel layout.
-- By default, the tool fits each whole image inside its tile and centers the
-  mosaic on the desktop canvas. Padding matches the average colors sampled from
-  the left and right edges. Use `--background '#20242a'` to set one solid padding
-  color. Use `--crop` to fill more of the canvas by cropping. Very wide or tall
-  layouts can still have padding to keep every border panel visible.
-- Results are JPEGs. Both `scan` and `build` accept `--overwrite` to replace
-  files whose names match the current run. This replaces any edits to the scan
-  manifest. Other files, including extra contact sheets from previous runs,
-  stay in the output folder.
-
-For a 16:9 desktop, try 3×1, 6×2, 7×2, or 10×3.
+Build with the edited manifest. Consecutive landscape images use the
+landscape grid and the same padding and crop options as portrait mosaics.
