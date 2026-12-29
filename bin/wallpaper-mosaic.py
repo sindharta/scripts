@@ -15,7 +15,7 @@ from pathlib import Path
 from tempfile import NamedTemporaryFile
 from textwrap import wrap
 
-from PIL import Image, ImageDraw, ImageOps, UnidentifiedImageError
+from PIL import Image, ImageColor, ImageDraw, ImageOps, ImageStat, UnidentifiedImageError
 
 
 @dataclass(frozen=True)
@@ -220,40 +220,76 @@ def distribute(count, columns, rows, tile_ratio, target_ratio):
     return [width + (index < extra) for index in range(row_count)]
 
 
-def render(sources, row_lengths, size, tile_ratio, background, contain=False):
+def padding_background(size, tiles, left_edge, right_edge):
+    width, height = size
+    colors = []
+    for is_right, edge in enumerate((left_edge, right_edge)):
+        channel_totals = [0, 0, 0]
+        pixels = 0
+        for tile in edge:
+            band = max(1, tile.width // 32)
+            left = tile.width - band if is_right else 0
+            strip = tile.crop((left, 0, left + band, tile.height))
+            for channel, total in enumerate(ImageStat.Stat(strip).sum):
+                channel_totals[channel] += total
+            pixels += band * tile.height
+        colors.append(tuple(round(total / pixels) for total in channel_totals))
+
+    left = max(0, min(x for _, x, _ in tiles))
+    right = min(width, max(x + tile.width for tile, x, _ in tiles))
+    canvas = Image.new("RGB", size, colors[0])
+    if right < width:
+        canvas.paste(colors[1], (right, 0, width, height))
+    # The colors meet across the mosaic footprint, visible above and below it.
+    gradient = Image.linear_gradient("L").transpose(Image.Transpose.ROTATE_90)
+    gradient = gradient.resize((right - left, 1), Image.Resampling.BILINEAR)
+    canvas.paste(ImageOps.colorize(gradient, *colors).resize((right - left, height)), (left, 0))
+    return canvas
+
+
+def render(sources, row_lengths, size, tile_ratio, background, crop=False):
     width, height = size
     columns, rows = max(row_lengths), len(row_lengths)
-    # Prefer full bleed. Cap crop to 45% of an outside tile per edge so
-    # every image stays visible even for unusually shaped layouts.
-    cover = max(width / (columns * tile_ratio), height / rows)
-    cap = min(width / ((columns - 0.9) * tile_ratio), height / (rows - 0.9))
-    if contain:
-        scale = min(width / (columns * tile_ratio), height / rows)
-        tile_height = max(1, math.floor(scale))
-        tile_width = max(1, math.floor(scale * tile_ratio))
-    else:
+    if crop:
+        # Cap crop to 45% of an outside tile so every image stays visible.
+        cover = max(width / (columns * tile_ratio), height / rows)
+        cap = min(width / ((columns - 0.9) * tile_ratio), height / (rows - 0.9))
         scale = min(cover, cap)
         tile_height = max(1, math.ceil(scale))
         tile_width = max(1, math.ceil(scale * tile_ratio))
-    canvas = Image.new("RGB", size, background)
+    else:
+        scale = min(width / (columns * tile_ratio), height / rows)
+        tile_height = max(1, math.floor(scale))
+        tile_width = max(1, math.floor(scale * tile_ratio))
+    tiles, left_edge, right_edge = [], [], []
     top = (height - rows * tile_height) // 2
     start = 0
     for row_length in row_lengths:
         left = (width - row_length * tile_width) // 2
-        for source in sources[start:start + row_length]:
+        for index, source in enumerate(sources[start:start + row_length]):
             with Image.open(source.path) as original:
                 image = ImageOps.exif_transpose(original).convert("RGB")
                 if source.rotation:
                     image = image.rotate(-source.rotation, expand=True)
-                if contain:
-                    tile = ImageOps.contain(image, (tile_width, tile_height), Image.Resampling.LANCZOS)
-                else:
+                if crop:
                     tile = ImageOps.fit(image, (tile_width, tile_height), Image.Resampling.LANCZOS)
-                canvas.paste(tile, (left + (tile_width - tile.width) // 2,
-                                    top + (tile_height - tile.height) // 2))
+                else:
+                    tile = ImageOps.contain(image, (tile_width, tile_height), Image.Resampling.LANCZOS)
+                tiles.append((tile, left + (tile_width - tile.width) // 2,
+                              top + (tile_height - tile.height) // 2))
+                if index == 0:
+                    left_edge.append(tile)
+                if index == row_length - 1:
+                    right_edge.append(tile)
             left += tile_width
         start += row_length
         top += tile_height
+    if background is None:
+        canvas = padding_background(size, tiles, left_edge, right_edge)
+    else:
+        canvas = Image.new("RGB", size, background)
+    for tile, x, y in tiles:
+        canvas.paste(tile, (x, y))
     return canvas
 
 
@@ -286,11 +322,11 @@ def build(groups, args):
                 part += 1
                 row_lengths = distribute(len(batch), columns, rows, tile_ratio, width / height)
                 name = f"wallpaper-{number:03d}-{part:02d}-{columns}x{rows}.jpg"
-                planned.append((args.output_dir / name, batch, row_lengths, tile_ratio, landscape))
+                planned.append((args.output_dir / name, batch, row_lengths, tile_ratio))
     for path, *_ in planned:
         check_output(path, args.overwrite)
-    for path, batch, row_lengths, tile_ratio, landscape in planned:
-        wallpaper = render(batch, row_lengths, args.size, tile_ratio, args.background, landscape)
+    for path, batch, row_lengths, tile_ratio in planned:
+        wallpaper = render(batch, row_lengths, args.size, tile_ratio, args.background, args.crop)
         save_jpeg(wallpaper, path, args.quality, args.overwrite)
     return len(planned)
 
@@ -328,7 +364,9 @@ def main():
             subparser.add_argument("--landscape-columns", type=positive_int, default=1)
             subparser.add_argument("--landscape-rows", type=positive_int, default=3)
             subparser.add_argument("--size", type=parse_size, default="3840x2160")
-            subparser.add_argument("--background", default="#171717")
+            subparser.add_argument("--crop", action="store_true",
+                                   help="fill the canvas by cropping instead of fitting whole images")
+            subparser.add_argument("--background", help="solid padding color (default: sample the mosaic edges)")
             subparser.add_argument("--quality", type=int, default=94)
     args = parser.parse_args()
     root = args.input_dir.resolve()
@@ -338,6 +376,8 @@ def main():
     if root.is_relative_to(args.output_dir):
         parser.error("output directory must not be the input directory or its ancestor")
     try:
+        if args.command == "build" and args.background is not None:
+            args.background = ImageColor.getcolor(args.background, "RGB")
         if args.command == "build" and args.manifest:
             groups = load_manifest(args.manifest, root)
         else:
