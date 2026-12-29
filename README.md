@@ -145,6 +145,10 @@ still have padding with `--crop` to keep every border panel visible.
 
 ### Sideways source images
 
+`scan` and `build` automatically apply the image's EXIF orientation when it's
+available. If an image still looks sideways in the contact sheet, follow the
+steps below to correct it in the manifest.
+
 1. Run `scan` as shown in the [quick start](#quick-start). Use the contact
    sheets to spot sideways images.
 2. Open `wallpaper-groups.json` and find each sideways image's path in
