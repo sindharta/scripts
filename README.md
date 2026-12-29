@@ -91,9 +91,12 @@ python3 bin/wallpaper-mosaic.py build "$HOME/Pictures/Phone Wallpapers" \
   the earliest copy of byte-identical files, and splits groups when
   consecutive images are more than 15 seconds apart. Only portraits are
   included in the preview and rendering by default.
-- Use `--recursive` for subfolders and `--include-landscape` to include wider
-  or square images. Edit or reorder the manifest's lists to override automatic
-  grouping. Paths in the manifest are relative to the input folder.
+- Use `--recursive` for subfolders. Each folder, including the input folder
+  itself, groups and deduplicates its own images. Use `--include-landscape`
+  to include wider or square images.
+- Edit or reorder the manifest's lists to override automatic grouping within a
+  folder. Paths are relative to the input folder and each list must contain
+  images from a single folder.
 - Each batch uses up to `columns × rows` images in chronological order by
   default. Extra images go into additional wallpapers. A partial batch adapts
   its grid to use the remaining images. Multi-panel layouts skip and report
@@ -103,10 +106,27 @@ python3 bin/wallpaper-mosaic.py build "$HOME/Pictures/Phone Wallpapers" \
 - The tool normalizes images to the group's median aspect ratio, then centers
   the mosaic on the desktop canvas. Overhang is cropped at the outside edges.
   When full bleed would hide too much of a border image, the tool uses padding.
-- Results are JPEGs. Use a fresh output folder to rerun the same layout, or
-  choose a different grid. Existing output files are protected from overwrites.
+- Results are JPEGs. Both `scan` and `build` accept `--overwrite` to replace
+  files whose names match the current run. This replaces any edits to the scan
+  manifest. Other files, including extra contact sheets from previous runs,
+  stay in the output folder.
 
 For a 16:9 desktop, try 3×1, 6×2, 7×2, or 10×3.
+
+### Reuse the same folders for X wallpapers
+
+Scan downloaded X post folders recursively and keep the preview, manifest,
+and finished wallpapers together in `~/Downloads/Desktop Wallpapers`.
+
+```bash
+python3 bin/wallpaper-mosaic.py scan --recursive "$HOME/Downloads/X Wallpapers" \
+  --output-dir "$HOME/Downloads/Desktop Wallpapers" --overwrite
+
+python3 bin/wallpaper-mosaic.py build "$HOME/Downloads/X Wallpapers" \
+  --manifest "$HOME/Downloads/Desktop Wallpapers/wallpaper-groups.json" \
+  --output-dir "$HOME/Downloads/Desktop Wallpapers" --overwrite \
+  --columns 7 --rows 2 --size 3840x2160
+```
 
 ### Sideways source images
 
