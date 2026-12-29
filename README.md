@@ -145,17 +145,22 @@ still have padding with `--crop` to keep every border panel visible.
 
 ### Sideways source images
 
-If the picture itself is sideways, add a `rotations` map alongside `groups`
-in the scan manifest. Each key is the same relative path used in `groups`.
-Angles are clockwise and applied after EXIF orientation.
+1. Run `scan` as shown in the [quick start](#quick-start). Use the contact
+   sheets to spot sideways images.
+2. Open `wallpaper-groups.json` and find each sideways image's path in
+   `groups`.
+3. Add a `rotations` map alongside `groups`. Copy each path exactly and set
+   its clockwise rotation in degrees. Use `90` to turn right, `270` to turn
+   left, or `180` to flip an upside-down image.
 
-```json
-{
-  "version": 1,
-  "groups": [["first-sideways.jpg", "second-sideways.jpg"]],
-  "rotations": {"first-sideways.jpg": 270, "second-sideways.jpg": 270}
-}
-```
+   ```json
+   {
+     "version": 1,
+     "groups": [["post-123/first.jpg", "post-123/second.jpg"]],
+     "rotations": {"post-123/first.jpg": 270, "post-123/second.jpg": 270}
+   }
+   ```
 
-Build with the edited manifest. Consecutive landscape images use the
-landscape grid and the same padding and crop options as portrait mosaics.
+4. Save the manifest and run `build` with the same input folder and
+   `--manifest` pointing to the edited file. Landscape images that sit next
+   to each other in a group stack in one column by default.
