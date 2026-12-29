@@ -44,3 +44,39 @@ ghsw() {
     [ -n "$user" ] || { echo "ghsw: couldn't detect GitHub user via SSH" >&2; return 1; }
     gh auth switch --user "$user"
 }
+
+xwall() {
+  local url="${1:-}" destination="${2:-}"
+  local pattern='/status/([0-9]+)([/?#]|$)'
+  local -a match
+
+  if (( $# > 2 )) || [[ ! $url =~ $pattern ]]; then
+    print -u2 'Usage: xwall "X_POST_URL" ["DESTINATION_FOLDER"]'
+    return 2
+  fi
+
+  destination="${destination:-$HOME/Downloads/X Wallpapers/${match[1]}}"
+  gallery-dl -D "$destination" -o extractor.twitter.videos=false -- "$url"
+}
+
+xwall_batch() {
+  local file="${1:-}" url
+  local -i failures=0
+
+  if [[ ! -f "$file" || ! -r "$file" ]]; then
+    print -u2 'Usage: xwall_batch "PATH_TO_LINKS_FILE"'
+    return 2
+  fi
+
+  while IFS= read -r url || [[ -n "$url" ]]; do
+    url="${url%$'\r'}"
+    [[ -z "$url" || "$url" == \#* ]] && continue
+
+    if ! xwall "$url" </dev/null; then
+      print -u2 -- "Failed: $url"
+      (( failures += 1 ))
+    fi
+  done < "$file"
+
+  (( failures == 0 ))
+}
