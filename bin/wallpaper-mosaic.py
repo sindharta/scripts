@@ -13,6 +13,7 @@ from dataclasses import dataclass, replace
 from itertools import groupby
 from pathlib import Path
 from tempfile import NamedTemporaryFile
+from textwrap import wrap
 
 from PIL import Image, ImageDraw, ImageOps, UnidentifiedImageError
 
@@ -150,6 +151,10 @@ def save_jpeg(image, path, quality, overwrite):
 
 def contact_sheets(groups, output, overwrite):
     columns, cell_width, cell_height = 8, 156, 190
+    folder_labels = [
+        wrap(str(group[0].path.parent), width=100, drop_whitespace=False)
+        for group in groups
+    ]
     rows = [
         (number, len(group), start, group[start:start + columns])
         for number, group in enumerate(groups, 1)
@@ -161,17 +166,24 @@ def contact_sheets(groups, output, overwrite):
         check_output(path, overwrite)
     for offset, path in zip(page_offsets, paths):
         page = rows[offset:offset + 12]
-        height = sum(cell_height + (28 if index == 0 or start == 0 else 0)
-                     for index, (_, _, start, _) in enumerate(page))
+        height = sum(
+            cell_height + (28 + 16 * len(folder_labels[number - 1]) if index == 0 or start == 0 else 0)
+            for index, (number, _, start, _) in enumerate(page)
+        )
         sheet = Image.new("RGB", (columns * cell_width, height), "#222222")
         draw = ImageDraw.Draw(sheet)
         top = 0
         for index, (number, count, start, sources) in enumerate(page):
             if index == 0 or start == 0:
-                label = f"Group {number:03d} | {count} images"
+                if index > 0:
+                    draw.line((8, top + 1, sheet.width - 9, top + 1), fill="#777777", width=2)
+                label = f"Group {number:03d} | {count} {'image' if count == 1 else 'images'}"
                 if start:
                     label += " (continued)"
                 draw.text((8, top + 7), label, fill="white")
+                for line in folder_labels[number - 1]:
+                    draw.text((8, top + 23), line, fill="#cccccc")
+                    top += 16
                 top += 28
             for column, source in enumerate(sources):
                 with Image.open(source.path) as original:
